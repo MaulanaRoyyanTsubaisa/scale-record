@@ -76,6 +76,54 @@ small {
   min-height: 100vh;
 }
 
+.login-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.login-shell {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.8fr) minmax(320px, 420px);
+  gap: 22px;
+  width: min(860px, 100%);
+  align-items: stretch;
+}
+
+.login-brand,
+.login-panel {
+  border: 1px solid rgba(255, 255, 255, 0.74);
+  border-radius: 8px;
+  background: rgba(248, 252, 249, 0.76);
+  box-shadow: 11px 11px 24px rgba(91, 121, 112, 0.14), -11px -11px 24px rgba(255, 255, 255, 0.76);
+}
+
+.login-brand {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 16px;
+  padding: 28px;
+}
+
+.login-brand h1 {
+  margin: 4px 0 0;
+  font-size: 34px;
+  line-height: 1.05;
+}
+
+.login-panel {
+  display: grid;
+  gap: 16px;
+  padding: 22px;
+}
+
+.login-panel h2 {
+  margin: 3px 0 0;
+  font-size: 24px;
+}
+
 .sidebar {
   position: sticky;
   top: 0;
@@ -138,6 +186,32 @@ small {
 
 .role-switcher {
   padding: 14px;
+}
+
+.account-card {
+  display: grid;
+  gap: 12px;
+}
+
+.account-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.account-summary > svg {
+  color: #236b5b;
+}
+
+.account-summary strong,
+.account-summary small {
+  display: block;
+}
+
+.account-summary small {
+  color: #667873;
+  font-size: 12px;
+  font-weight: 750;
 }
 
 .login-grid {
@@ -507,6 +581,10 @@ td input {
   font-weight: 800;
 }
 
+.inline-message.error {
+  color: #ad432e;
+}
+
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -834,6 +912,7 @@ td input {
 
   .nav-list,
   .login-grid,
+  .login-shell,
   .two-columns,
   .shipping-layout,
   .metrics-grid,

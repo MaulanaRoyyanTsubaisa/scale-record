@@ -31,6 +31,7 @@ type ChargingStatus = 'draft' | 'submitted' | 'confirmed'
 type UserProfile = {
   id: string
   name: string
+  email: string
   role: Role
   active: boolean
 }
@@ -115,17 +116,24 @@ const roleLabels: Record<Role, string> = {
 }
 
 const statusLabels: Record<ChargingStatus, string> = {
-  draft: 'Draft',
+  draft: 'Sedang berjalan',
   submitted: 'Menunggu Shipping',
   confirmed: 'Terkonfirmasi',
 }
 
 const starterUsers: UserProfile[] = [
-  { id: 'u-admin', name: 'Admin Demo', role: 'admin', active: true },
-  { id: 'u-operator', name: 'Raka Operator', role: 'operator', active: true },
-  { id: 'u-shipping', name: 'Dina Shipping', role: 'shipping', active: true },
-  { id: 'u-chief', name: 'Bima Chief', role: 'chief', active: true },
+  { id: 'u-operator', name: 'Operator', email: 'operator@gmail.com', role: 'operator', active: true },
+  { id: 'u-shipping', name: 'Shipping', email: 'shipping@gmail.com', role: 'shipping', active: true },
+  { id: 'u-chief', name: 'Chief', email: 'chief@gmail.com', role: 'chief', active: true },
 ]
+
+const loginAccounts = [
+  { email: 'operator@gmail.com', password: 'op123', userId: 'u-operator' },
+  { email: 'shipping@gmail.com', password: 'ship123', userId: 'u-shipping' },
+  { email: 'chief@gmail.com', password: 'chief123', userId: 'u-chief' },
+]
+
+const loginStorageKey = 'daikii-current-user-id'
 
 const starterChargings: Charging[] = [
   {
@@ -181,6 +189,10 @@ const accountSchema = z.object({
 
 type ItemForm = z.infer<typeof itemSchema>
 type AccountForm = z.infer<typeof accountSchema>
+type LoginForm = {
+  email: string
+  password: string
+}
 
 const formatKg = (value: number) => `${new Intl.NumberFormat('id-ID').format(value)} kg`
 
@@ -224,8 +236,11 @@ const mapAudit = (row: DbAuditLog): AuditLog => ({
 })
 
 function App() {
-  const [currentUser, setCurrentUser] = useState<UserProfile>(starterUsers[1])
-  const [activeView, setActiveView] = useState<Role>(starterUsers[1].role)
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => {
+    const savedUserId = window.localStorage.getItem(loginStorageKey)
+    return starterUsers.find((user) => user.id === savedUserId && user.active) ?? null
+  })
+  const [activeView, setActiveView] = useState<Role>('operator')
   const [users, setUsers] = useState(starterUsers)
   const [chargings, setChargings] = useState(starterChargings)
   const [items, setItems] = useState(starterItems)
@@ -244,6 +259,12 @@ function App() {
 
   const isDbOnline = dbStatus === 'online' && Boolean(supabase)
 
+  useEffect(() => {
+    if (currentUser && currentUser.role !== 'admin') {
+      setActiveView(currentUser.role)
+    }
+  }, [currentUser])
+
   const showToast = (title: string, description?: string, tone: ToastTone = 'success') => {
     const id = makeId('toast')
     setToasts((list) => [{ id, title, description, tone }, ...list].slice(0, 4))
@@ -260,8 +281,8 @@ function App() {
 
     let cancelled = false
 
-    async function loadSupabaseData() {
-      setDbStatus('connecting')
+    async function loadSupabaseData(showConnecting = false) {
+      if (showConnecting) setDbStatus('connecting')
       const [chargingResult, itemResult, auditResult] = await Promise.all([
         supabase!.from('chargings').select('id,number,product_name,group_code,pic_name,operator_name,status,created_at,submitted_at,confirmed_at').order('created_at', {
           ascending: false,
@@ -287,26 +308,37 @@ function App() {
       setDbMessage('Supabase tersambung. Data demo tersimpan di database.')
     }
 
-    loadSupabaseData()
+    loadSupabaseData(true)
 
     const channel = supabase
       .channel('demo-timbang-ingot')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'chargings' }, loadSupabaseData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'weighing_items' }, loadSupabaseData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'chargings' }, () => loadSupabaseData())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'weighing_items' }, () => loadSupabaseData())
       .subscribe()
+    const syncTimer = window.setInterval(() => {
+      loadSupabaseData()
+    }, 2000)
 
     return () => {
       cancelled = true
+      window.clearInterval(syncTimer)
       supabase?.removeChannel(channel)
     }
   }, [])
 
   const loginAs = (user: UserProfile) => {
+    window.localStorage.setItem(loginStorageKey, user.id)
     setCurrentUser(user)
     setActiveView(user.role)
   }
 
-  const addAudit = async (action: string, target: string, actor = currentUser.name) => {
+  const logout = () => {
+    window.localStorage.removeItem(loginStorageKey)
+    setCurrentUser(null)
+    setActiveView('operator')
+  }
+
+  const addAudit = async (action: string, target: string, actor = currentUser?.name ?? 'System') => {
     if (isDbOnline) {
       const { data, error } = await supabase!
         .from('audit_logs')
@@ -331,15 +363,42 @@ function App() {
     ])
   }
 
+  const activeOperatorNames = useMemo(
+    () => new Set(users.filter((user) => user.active && user.role === 'operator').map((user) => user.name)),
+    [users],
+  )
+  const monitorableChargings = useMemo(
+    () =>
+      chargings.filter(
+        (charging) =>
+          charging.status !== 'draft' ||
+          (activeOperatorNames.has(charging.operatorName) && items.some((item) => item.chargingId === charging.id)),
+      ),
+    [activeOperatorNames, chargings, items],
+  )
+
   const totals = useMemo(() => {
-    const totalWeight = items.reduce((sum, item) => sum + item.finalWeight, 0)
-    const submitted = chargings.filter((charging) => charging.status === 'submitted').length
-    const confirmed = chargings.filter((charging) => charging.status === 'confirmed').length
-    return { totalWeight, submitted, confirmed, count: chargings.length }
-  }, [chargings, items])
+    const monitorableIds = new Set(monitorableChargings.map((charging) => charging.id))
+    const totalWeight = items
+      .filter((item) => monitorableIds.has(item.chargingId))
+      .reduce((sum, item) => sum + item.finalWeight, 0)
+    const draft = monitorableChargings.filter((charging) => charging.status === 'draft').length
+    const submitted = monitorableChargings.filter((charging) => charging.status === 'submitted').length
+    const confirmed = monitorableChargings.filter((charging) => charging.status === 'confirmed').length
+    return { totalWeight, draft, submitted, confirmed, count: monitorableChargings.length }
+  }, [items, monitorableChargings])
 
   const roleViews: Role[] =
-    currentUser.role === 'admin' ? ['admin', 'operator', 'shipping', 'chief'] : [currentUser.role]
+    currentUser?.role === 'admin' ? ['admin', 'operator', 'shipping', 'chief'] : currentUser ? [currentUser.role] : []
+
+  if (!currentUser) {
+    return (
+      <>
+        <LoginView users={users} loginAs={loginAs} showToast={showToast} />
+        <ToastStack toasts={toasts} dismiss={(id) => setToasts((list) => list.filter((toast) => toast.id !== id))} />
+      </>
+    )
+  }
 
   return (
     <div className="app-shell">
@@ -354,24 +413,14 @@ function App() {
           </div>
         </div>
 
-        <div className="role-switcher">
-          <span>Masuk sebagai demo</span>
-          <div className="login-grid">
-            {users
-              .filter((user) => user.active)
-              .slice(0, 4)
-              .map((user) => (
-                <button
-                  className={currentUser.id === user.id ? 'role-button active' : 'role-button'}
-                  key={user.id}
-                  onClick={() => loginAs(user)}
-                  type="button"
-                  title={`Masuk sebagai ${roleLabels[user.role]}`}
-                >
-                  {roleIcon(user.role)}
-                  <span>{roleLabels[user.role]}</span>
-                </button>
-              ))}
+        <div className="role-switcher account-card">
+          <span>Akun login</span>
+          <div className="account-summary">
+            {roleIcon(currentUser.role)}
+            <div>
+              <strong>{currentUser.name}</strong>
+              <small>{currentUser.email}</small>
+            </div>
           </div>
         </div>
 
@@ -394,7 +443,7 @@ function App() {
             <span>Backend demo</span>
             <strong>{dbStatusLabel(dbStatus)}</strong>
           </div>
-          <button className="icon-button" type="button" title="Logout demo">
+          <button className="icon-button" type="button" title="Logout" onClick={logout}>
             <LogOut size={18} />
           </button>
         </div>
@@ -421,12 +470,13 @@ function App() {
             {roleIcon(currentUser.role)}
             <div>
               <span>{roleLabels[currentUser.role]}</span>
+              <strong>{currentUser.email}</strong>
             </div>
           </div>
         </header>
 
         <section className="metrics-grid">
-          <MetricCard icon={<ClipboardList />} label="Total charging" value={totals.count.toString()} tone="mint" />
+          <MetricCard icon={<ClipboardList />} label="Sedang berjalan" value={totals.draft.toString()} tone="mint" />
           <MetricCard icon={<Scale />} label="Total berat final" value={formatKg(totals.totalWeight)} tone="amber" />
           <MetricCard icon={<FileText />} label="Menunggu shipping" value={totals.submitted.toString()} tone="coral" />
           <MetricCard icon={<CheckCircle2 />} label="Terkonfirmasi" value={totals.confirmed.toString()} tone="blue" />
@@ -446,7 +496,7 @@ function App() {
         )}
         {activeView === 'shipping' && (
           <ShippingView
-            chargings={chargings}
+            chargings={monitorableChargings}
             items={items}
             currentUser={currentUser}
             addAudit={addAudit}
@@ -456,7 +506,7 @@ function App() {
             showToast={showToast}
           />
         )}
-        {activeView === 'chief' && <ChiefView chargings={chargings} items={items} showToast={showToast} />}
+        {activeView === 'chief' && <ChiefView chargings={monitorableChargings} items={items} showToast={showToast} />}
         {activeView === 'admin' && (
           <AdminView
             users={users}
@@ -531,6 +581,76 @@ function MetricCard({
   )
 }
 
+function LoginView({
+  users,
+  loginAs,
+  showToast,
+}: {
+  users: UserProfile[]
+  loginAs: (user: UserProfile) => void
+  showToast: (title: string, description?: string, tone?: ToastTone) => void
+}) {
+  const loginForm = useForm<LoginForm>({
+    defaultValues: { email: '', password: '' },
+  })
+  const [message, setMessage] = useState('')
+
+  const submitLogin = (formValue: LoginForm) => {
+    const email = formValue.email.trim().toLowerCase()
+    const account = loginAccounts.find((item) => item.email === email && item.password === formValue.password)
+    const user = account ? users.find((item) => item.id === account.userId && item.active) : undefined
+
+    if (!user) {
+      setMessage('Email atau sandi tidak sesuai.')
+      showToast('Login gagal', 'Periksa email dan sandi akun.', 'error')
+      return
+    }
+
+    setMessage('')
+    loginAs(user)
+    loginForm.reset({ email: '', password: '' })
+    showToast('Login berhasil', `Masuk sebagai ${roleLabels[user.role]}.`)
+  }
+
+  return (
+    <main className="login-page">
+      <section className="login-shell">
+        <div className="login-brand">
+          <div className="brand-mark">
+            <Scale size={24} />
+          </div>
+          <div>
+            <span className="eyebrow">DAikii</span>
+            <h1>Timbang Ingot</h1>
+          </div>
+        </div>
+
+        <form className="login-panel" onSubmit={loginForm.handleSubmit(submitLogin)}>
+          <div>
+            <span className="eyebrow">Login akun</span>
+            <h2>Masuk sesuai role</h2>
+          </div>
+
+          <label>
+            Email
+            <input autoFocus type="email" placeholder="nama@gmail.com" {...loginForm.register('email', { required: true })} />
+          </label>
+          <label>
+            Sandi
+            <input type="password" placeholder="Masukkan sandi" {...loginForm.register('password', { required: true })} />
+          </label>
+
+          <button className="primary-button" type="submit">
+            <Lock size={18} />
+            Login
+          </button>
+          {message && <p className="inline-message error">{message}</p>}
+        </form>
+      </section>
+    </main>
+  )
+}
+
 function OperatorView({
   currentUser,
   chargings,
@@ -555,6 +675,7 @@ function OperatorView({
   const [productName, setProductName] = useState('')
   const [chargingNumber, setChargingNumber] = useState(`CH-${new Date().getHours()}${new Date().getMinutes()}`)
   const [draftItems, setDraftItems] = useState<WeighingItem[]>([])
+  const [activeDraftId, setActiveDraftId] = useState('')
   const [draftPage, setDraftPage] = useState(1)
   const [editingItem, setEditingItem] = useState<WeighingItem | null>(null)
   const [message, setMessage] = useState('')
@@ -574,23 +695,167 @@ function OperatorView({
   const draftPageCount = Math.max(1, Math.ceil(draftItems.length / draftPageSize))
   const visibleDraftItems = draftItems.slice((draftPage - 1) * draftPageSize, draftPage * draftPageSize)
 
+  useEffect(() => {
+    if (activeDraftId) return
+    const latestDraft = operatorChargings
+      .filter((charging) => charging.status === 'draft')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]
+
+    if (!latestDraft) return
+
+    setActiveDraftId(latestDraft.id)
+    setGroupCode(latestDraft.groupCode)
+    setPicName(latestDraft.picName === 'Belum diisi' ? '' : latestDraft.picName)
+    setProductName(latestDraft.productName)
+    setChargingNumber(latestDraft.number)
+    setDraftItems(items.filter((item) => item.chargingId === latestDraft.id).sort((a, b) => a.sequence - b.sequence))
+    setDraftPage(1)
+  }, [activeDraftId, items, operatorChargings])
+
+  useEffect(() => {
+    if (!activeDraftId) return
+    const activeDraft = chargings.find((charging) => charging.id === activeDraftId && charging.status === 'draft')
+    if (!activeDraft) return
+
+    setDraftItems(items.filter((item) => item.chargingId === activeDraft.id).sort((a, b) => a.sequence - b.sequence))
+  }, [activeDraftId, chargings, items])
+
   const changeGroup = (nextGroup: string) => {
     setGroupCode(nextGroup)
   }
 
-  const upsertDraftItem = (formValue: ItemForm) => {
+  const getDraftMetadata = () => ({
+    number: chargingNumber.trim().toUpperCase(),
+    productName: productName.trim().toUpperCase() || 'AD12.1 SHIN',
+    picName: picName.trim() || 'Belum diisi',
+  })
+
+  const ensureDraftCharging = async () => {
+    const metadata = getDraftMetadata()
+    if (!metadata.number) {
+      setMessage('Nomor charging wajib diisi sebelum tambah timbang.')
+      return null
+    }
+    const duplicate = chargings.some(
+      (charging) => charging.id !== activeDraftId && charging.number.toUpperCase() === metadata.number,
+    )
+    if (duplicate) {
+      setMessage('Nomor charging sudah ada di demo ini.')
+      return null
+    }
+
+    const existingDraft = activeDraftId ? chargings.find((charging) => charging.id === activeDraftId) : undefined
+    if (existingDraft) {
+      const updatedDraft = {
+        ...existingDraft,
+        number: metadata.number,
+        productName: metadata.productName,
+        groupCode,
+        picName: metadata.picName,
+      }
+
+      if (isDbOnline) {
+        const { error } = await supabase!
+          .from('chargings')
+          .update({
+            number: metadata.number,
+            product_name: metadata.productName,
+            group_code: groupCode,
+            pic_name: metadata.picName,
+          })
+          .eq('id', existingDraft.id)
+
+        if (error) {
+          setMessage(error.message)
+          showToast('Draft gagal diperbarui', error.message, 'error')
+          return null
+        }
+      }
+
+      setChargings((list) => list.map((charging) => (charging.id === updatedDraft.id ? updatedDraft : charging)))
+      return updatedDraft
+    }
+
+    const createdAt = new Date().toISOString()
+    let nextDraft: Charging = {
+      id: makeId('chg'),
+      number: metadata.number,
+      productName: metadata.productName,
+      groupCode,
+      picName: metadata.picName,
+      operatorName: currentUser.name,
+      status: 'draft',
+      createdAt,
+    }
+
+    if (isDbOnline) {
+      const { data, error } = await supabase!
+        .from('chargings')
+        .insert({
+          number: metadata.number,
+          product_name: metadata.productName,
+          group_code: groupCode,
+          pic_name: metadata.picName,
+          operator_name: currentUser.name,
+          status: 'draft',
+        })
+        .select('id,number,product_name,group_code,pic_name,operator_name,status,created_at,submitted_at,confirmed_at')
+        .single()
+
+      if (error || !data) {
+        setMessage(error?.message ?? 'Gagal menyimpan draft ke Supabase.')
+        showToast('Draft gagal disimpan', error?.message, 'error')
+        return null
+      }
+      nextDraft = mapCharging(data)
+    }
+
+    setActiveDraftId(nextDraft.id)
+    setChargings((list) => [nextDraft, ...list])
+    return nextDraft
+  }
+
+  const upsertDraftItem = async (formValue: ItemForm) => {
     setMessage('')
+    const draftCharging = await ensureDraftCharging()
+    if (!draftCharging) return
+
+    const nextSequence = draftItems.length + 1
+    let nextItem: WeighingItem = {
+      id: makeId('draft'),
+      chargingId: draftCharging.id,
+      sequence: nextSequence,
+      operatorWeight: formValue.weight,
+      finalWeight: formValue.weight,
+      note: formValue.note ?? '',
+    }
+
+    if (isDbOnline) {
+      const { data, error } = await supabase!
+        .from('weighing_items')
+        .insert({
+          charging_id: draftCharging.id,
+          sequence: nextSequence,
+          operator_weight: formValue.weight,
+          final_weight: formValue.weight,
+          note: formValue.note ?? '',
+        })
+        .select('id,charging_id,sequence,operator_weight,final_weight,note,correction_note')
+        .single()
+
+      if (error || !data) {
+        setMessage(error?.message ?? 'Gagal menyimpan item timbang.')
+        showToast('Item gagal disimpan', error?.message, 'error')
+        return
+      }
+      nextItem = mapItem(data)
+    }
+
     setDraftItems((list) => [
       ...list,
-      {
-        id: makeId('draft'),
-        chargingId: 'draft',
-        sequence: list.length + 1,
-        operatorWeight: formValue.weight,
-        finalWeight: formValue.weight,
-        note: formValue.note ?? '',
-      },
+      nextItem,
     ])
+    setItems((list) => [nextItem, ...list])
     setDraftPage(Math.ceil((draftItems.length + 1) / draftPageSize))
     itemForm.reset({ weight: 500, note: '' })
     showToast('Item timbang ditambahkan', `Item nomor ${draftItems.length + 1} masuk ke draft.`)
@@ -603,7 +868,32 @@ function OperatorView({
 
   const saveEditedItem = (formValue: ItemForm) => {
     if (!editingItem) return
+    if (isDbOnline) {
+      supabase!
+        .from('weighing_items')
+        .update({
+          operator_weight: formValue.weight,
+          final_weight: formValue.weight,
+          note: formValue.note ?? '',
+        })
+        .eq('id', editingItem.id)
+        .then(({ error }) => {
+          if (error) showToast('Item gagal diperbarui', error.message, 'error')
+        })
+    }
     setDraftItems((list) =>
+      list.map((item) =>
+        item.id === editingItem.id
+          ? {
+              ...item,
+              operatorWeight: formValue.weight,
+              finalWeight: formValue.weight,
+              note: formValue.note ?? '',
+            }
+          : item,
+      ),
+    )
+    setItems((list) =>
       list.map((item) =>
         item.id === editingItem.id
           ? {
@@ -619,17 +909,62 @@ function OperatorView({
     showToast('Item timbang diperbarui', `Item nomor ${editingItem.sequence} berhasil diedit.`)
   }
 
-  const deleteDraftItem = (id: string) => {
-    setDraftItems((list) =>
-      list.filter((item) => item.id !== id).map((item, index) => ({ ...item, sequence: index + 1 })),
+  const deleteDraftItem = async (id: string) => {
+    const nextDraftItems = draftItems.filter((item) => item.id !== id).map((item, index) => ({ ...item, sequence: index + 1 }))
+    if (isDbOnline) {
+      const { error } = await supabase!
+        .from('weighing_items')
+        .delete()
+        .eq('id', id)
+      if (error) {
+        showToast('Item gagal dihapus', error.message, 'error')
+        return
+      }
+
+      if (nextDraftItems.length === 0 && activeDraftId) {
+        const { error: chargingError } = await supabase!.from('chargings').delete().eq('id', activeDraftId)
+        if (chargingError) {
+          showToast('Draft gagal dihapus', chargingError.message, 'error')
+          return
+        }
+      } else {
+        await Promise.all(
+          nextDraftItems.map((item) =>
+            supabase!
+              .from('weighing_items')
+              .update({ sequence: item.sequence })
+              .eq('id', item.id),
+          ),
+        )
+      }
+    }
+    setDraftItems(nextDraftItems)
+    setItems((list) =>
+      list
+        .filter((item) => item.id !== id)
+        .map((item) => {
+          const updatedDraftItem = nextDraftItems.find((draftItem) => draftItem.id === item.id)
+          return updatedDraftItem ?? item
+        }),
     )
+    if (nextDraftItems.length === 0 && activeDraftId) {
+      setChargings((list) => list.filter((charging) => charging.id !== activeDraftId))
+      setActiveDraftId('')
+      setPicName('')
+      setProductName('')
+      setChargingNumber(`CH-${Math.floor(1000 + Math.random() * 8999)}`)
+      setMessage('')
+      setDraftPage(1)
+      showToast('Draft charging dihapus', 'Tidak ada item tersisa, draft tidak ditampilkan di Shipping.', 'info')
+      return
+    }
     setDraftPage((page) => Math.min(page, Math.max(1, Math.ceil((draftItems.length - 1) / draftPageSize))))
     showToast('Item timbang dihapus', 'Nomor urut item sudah disusun ulang.', 'info')
   }
 
   const submitCharging = async () => {
     const number = chargingNumber.trim().toUpperCase()
-    const duplicate = chargings.some((charging) => charging.number.toUpperCase() === number)
+    const duplicate = chargings.some((charging) => charging.id !== activeDraftId && charging.number.toUpperCase() === number)
     if (!number) {
       setMessage('Nomor charging wajib diisi.')
       return
@@ -652,36 +987,33 @@ function OperatorView({
       return
     }
 
-    const createdAt = new Date().toISOString()
+    const draftCharging = await ensureDraftCharging()
+    if (!draftCharging) return
+
+    const submittedAt = new Date().toISOString()
     let nextCharging: Charging = {
-      id: makeId('chg'),
+      ...draftCharging,
       number,
       productName: normalizedProductName,
       groupCode,
       picName,
-      operatorName: currentUser.name,
       status: 'submitted',
-      createdAt,
-      submittedAt: createdAt,
+      submittedAt,
     }
-    let nextItems = draftItems.map((item) => ({
-      ...item,
-      id: makeId('item'),
-      chargingId: nextCharging.id,
-    }))
 
     if (isDbOnline) {
       const { data, error } = await supabase!
         .from('chargings')
-        .insert({
+        .update({
           number,
           product_name: normalizedProductName,
           group_code: groupCode,
           pic_name: picName,
           operator_name: currentUser.name,
           status: 'submitted',
-          submitted_at: createdAt,
+          submitted_at: submittedAt,
         })
+        .eq('id', draftCharging.id)
         .select('id,number,product_name,group_code,pic_name,operator_name,status,created_at,submitted_at,confirmed_at')
         .single()
 
@@ -692,30 +1024,11 @@ function OperatorView({
       }
 
       nextCharging = mapCharging(data)
-      const { data: savedItems, error: itemError } = await supabase!
-        .from('weighing_items')
-        .insert(
-          draftItems.map((item) => ({
-            charging_id: nextCharging.id,
-            sequence: item.sequence,
-            operator_weight: item.operatorWeight,
-            final_weight: item.finalWeight,
-            note: item.note,
-          })),
-        )
-        .select('id,charging_id,sequence,operator_weight,final_weight,note,correction_note')
-
-      if (itemError || !savedItems) {
-        setMessage(itemError?.message ?? 'Charging tersimpan, tetapi item timbang gagal disimpan.')
-        showToast('Item gagal disimpan', itemError?.message, 'error')
-        return
-      }
-      nextItems = savedItems.map(mapItem)
     }
 
-    setChargings((list) => [nextCharging, ...list])
-    setItems((list) => [...nextItems, ...list])
+    setChargings((list) => list.map((charging) => (charging.id === nextCharging.id ? nextCharging : charging)))
     await addAudit('Submit charging ke shipping', number)
+    setActiveDraftId('')
     setDraftItems([])
     setDraftPage(1)
     setChargingNumber(`CH-${Math.floor(1000 + Math.random() * 8999)}`)
@@ -916,12 +1229,16 @@ function ShippingView({
   setItems: React.Dispatch<React.SetStateAction<WeighingItem[]>>
   showToast: (title: string, description?: string, tone?: ToastTone) => void
 }) {
-  const queue = chargings.filter((charging) => charging.status !== 'draft')
+  const queue = [...chargings].sort((a, b) => {
+    const statusOrder: Record<ChargingStatus, number> = { draft: 0, submitted: 1, confirmed: 2 }
+    return statusOrder[a.status] - statusOrder[b.status] || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  })
   const [selectedId, setSelectedId] = useState(queue[0]?.id ?? '')
   const [confirmingCharging, setConfirmingCharging] = useState<Charging | null>(null)
   const selected = queue.find((charging) => charging.id === selectedId) ?? queue[0]
   const selectedItems = items.filter((item) => item.chargingId === selected?.id).sort((a, b) => a.sequence - b.sequence)
   const total = selectedItems.reduce((sum, item) => sum + item.finalWeight, 0)
+  const canEditShipping = selected?.status === 'submitted'
 
   const updateShippingItem = async (itemId: string, finalWeight: number, correctionNote: string) => {
     if (isDbOnline) {
@@ -1115,7 +1432,7 @@ function ShippingView({
                 </button>
                 <button
                   className="primary-button"
-                  disabled={selected.status === 'confirmed'}
+                  disabled={!canEditShipping}
                   type="button"
                   onClick={() => setConfirmingCharging(selected)}
                 >
@@ -1124,8 +1441,13 @@ function ShippingView({
                 </button>
               </div>
             </div>
+            {selected.status === 'draft' && (
+              <p className="inline-message">
+                Charging ini masih berjalan di operator. Shipping bisa monitor, lalu double check setelah operator submit.
+              </p>
+            )}
             <div className="detail-summary">
-              <span>Operator</span>
+              <span>{selected.operatorName}</span>
               <span>{selectedItems.length} item</span>
               <strong>{formatKg(total)}</strong>
             </div>
@@ -1148,7 +1470,7 @@ function ShippingView({
                       <td>{item.note || '-'}</td>
                       <td>
                         <input
-                          disabled={selected.status === 'confirmed'}
+                          disabled={!canEditShipping}
                           type="number"
                           value={item.finalWeight}
                           onChange={(event) =>
@@ -1158,7 +1480,7 @@ function ShippingView({
                       </td>
                       <td>
                         <input
-                          disabled={selected.status === 'confirmed'}
+                          disabled={!canEditShipping}
                           placeholder={item.finalWeight !== item.operatorWeight ? 'Wajib diisi' : 'Opsional'}
                           value={item.correctionNote ?? ''}
                           onChange={(event) => updateShippingItem(item.id, item.finalWeight, event.target.value)}
@@ -1356,6 +1678,7 @@ function ChiefView({
           Status
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | ChargingStatus)}>
             <option value="all">Semua</option>
+            <option value="draft">Sedang berjalan</option>
             <option value="submitted">Menunggu Shipping</option>
             <option value="confirmed">Terkonfirmasi</option>
           </select>
@@ -1395,7 +1718,10 @@ function AdminView({
   })
 
   const addUser = async (formValue: AccountForm) => {
-    setUsers((list) => [{ id: makeId('user'), active: true, ...formValue }, ...list])
+    setUsers((list) => [
+      { id: makeId('user'), active: true, email: `${formValue.name.toLowerCase().replace(/\s+/g, '.')}@demo.local`, ...formValue },
+      ...list,
+    ])
     await addAudit('Tambah akun demo', formValue.name, 'Admin Demo')
     accountForm.reset({ name: '', role: 'operator' })
     showToast('Akun demo ditambahkan', `${formValue.name} dibuat sebagai ${roleLabels[formValue.role]}.`)
