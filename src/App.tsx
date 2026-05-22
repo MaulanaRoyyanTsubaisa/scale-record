@@ -1571,6 +1571,7 @@ function ChiefView({
 }) {
   const [statusFilter, setStatusFilter] = useState<'all' | ChargingStatus>('all')
   const [groupFilter, setGroupFilter] = useState('all')
+  const [selectedId, setSelectedId] = useState('')
   const filtered = chargings.filter((charging) => {
     const statusMatches = statusFilter === 'all' || charging.status === statusFilter
     const groupMatches = groupFilter === 'all' || charging.groupCode === groupFilter
@@ -1585,6 +1586,11 @@ function ChiefView({
       totalWeight: chargingItems.reduce((sum, item) => sum + item.finalWeight, 0),
     }
   })
+  const selected = rows.find((row) => row.id === selectedId) ?? rows[0]
+  const selectedItems = selected
+    ? items.filter((item) => item.chargingId === selected.id).sort((a, b) => a.sequence - b.sequence)
+    : []
+  const selectedTotal = selectedItems.reduce((sum, item) => sum + item.finalWeight, 0)
 
   const exportExcel = () => {
     const reportRows = rows.map((row, index) => ({
@@ -1650,14 +1656,113 @@ function ChiefView({
     showToast('PDF berhasil dibuat', 'Laporan charging tersimpan sebagai PDF.')
   }
 
+  const printSelectedCharging = () => {
+    if (!selected) return
+    const printableRows = selectedItems
+      .map(
+        (item) => `
+          <tr>
+            <td>${item.sequence}</td>
+            <td>${formatKg(item.operatorWeight)}</td>
+            <td>${formatKg(item.finalWeight)}</td>
+            <td>${item.note || '-'}</td>
+            <td>${item.correctionNote || '-'}</td>
+          </tr>
+        `,
+      )
+      .join('')
+    const printWindow = window.open('', '_blank', 'width=900,height=700')
+    if (!printWindow) return
+    printWindow.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <title>Monitoring ${selected.number}</title>
+          <style>
+            body { font-family: Arial, sans-serif; color: #172421; margin: 28px; }
+            h1 { margin: 0 0 6px; font-size: 24px; }
+            p { margin: 4px 0; }
+            .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 20px 0; }
+            .box { border: 1px solid #d7e3df; padding: 10px; border-radius: 6px; }
+            .box span { display: block; color: #586b66; font-size: 12px; font-weight: 700; text-transform: uppercase; }
+            .box strong { display: block; margin-top: 4px; font-size: 18px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 18px; }
+            th, td { border: 1px solid #d7e3df; padding: 9px; text-align: left; font-size: 13px; }
+            th { background: #edf7f2; text-transform: uppercase; font-size: 11px; }
+            .footer { margin-top: 34px; display: grid; grid-template-columns: 1fr 1fr; gap: 50px; }
+            .sign { min-height: 88px; border-bottom: 1px solid #172421; }
+            @media print { button { display: none; } body { margin: 18px; } }
+          </style>
+        </head>
+        <body>
+          <h1>Monitoring Timbang Ingot Aluminium</h1>
+          <p>Nomor charging: <strong>${selected.number}</strong></p>
+          <p>Nama produk: <strong>${selected.productName}</strong></p>
+          <p>Dicetak: ${formatDate(new Date().toISOString())}</p>
+          <div class="summary">
+            <div class="box"><span>Grup</span><strong>${selected.groupCode}</strong></div>
+            <div class="box"><span>PIC</span><strong>${selected.picName}</strong></div>
+            <div class="box"><span>Status</span><strong>${statusLabels[selected.status]}</strong></div>
+            <div class="box"><span>Operator</span><strong>${selected.operatorName}</strong></div>
+            <div class="box"><span>Total Item</span><strong>${selectedItems.length}</strong></div>
+            <div class="box"><span>Total Berat</span><strong>${formatKg(selectedTotal)}</strong></div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>No</th>
+                <th>Berat Operator</th>
+                <th>Berat Final</th>
+                <th>Catatan Operator</th>
+                <th>Catatan Shipping</th>
+              </tr>
+            </thead>
+            <tbody>${printableRows}</tbody>
+          </table>
+          <div class="footer">
+            <div><p>Chief</p><div class="sign"></div></div>
+            <div><p>Mengetahui</p><div class="sign"></div></div>
+          </div>
+          <script>window.onload = () => { window.print(); window.onafterprint = () => window.close(); }</script>
+        </body>
+      </html>
+    `)
+    printWindow.document.close()
+    showToast('Print charging dibuka', `${selected.number} siap dicetak.`, 'info')
+  }
+
   return (
-    <section className="panel">
-      <div className="panel-heading">
-        <div>
-          <span className="eyebrow">Chief</span>
-          <h2>Dashboard laporan</h2>
+    <div className="content-grid shipping-layout">
+      <section className="panel">
+        <div className="panel-heading">
+          <div>
+            <span className="eyebrow">Chief</span>
+            <h2>Monitoring charging</h2>
+          </div>
         </div>
-        <div className="toolbar">
+
+        <div className="filters chief-filters">
+          <label>
+            Status
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | ChargingStatus)}>
+              <option value="all">Semua</option>
+              <option value="draft">Sedang berjalan</option>
+              <option value="submitted">Menunggu Shipping</option>
+              <option value="confirmed">Terkonfirmasi</option>
+            </select>
+          </label>
+          <label>
+            Grup
+            <select value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
+              <option value="all">Semua grup</option>
+              <option value="A">Grup A</option>
+              <option value="B">Grup B</option>
+              <option value="C">Grup C</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="toolbar report-toolbar">
           <button type="button" onClick={exportPdf}>
             <FileText size={18} />
             PDF
@@ -1666,36 +1771,111 @@ function ChiefView({
             <FileSpreadsheet size={18} />
             Excel
           </button>
-          <button type="button" onClick={() => window.print()}>
+          <button type="button" onClick={printSelectedCharging} disabled={!selected}>
             <Printer size={18} />
-            Print
+            Print pilihan
           </button>
         </div>
-      </div>
 
-      <div className="filters">
-        <label>
-          Status
-          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | ChargingStatus)}>
-            <option value="all">Semua</option>
-            <option value="draft">Sedang berjalan</option>
-            <option value="submitted">Menunggu Shipping</option>
-            <option value="confirmed">Terkonfirmasi</option>
-          </select>
-        </label>
-        <label>
-          Grup
-          <select value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
-            <option value="all">Semua grup</option>
-            <option value="A">Grup A</option>
-            <option value="B">Grup B</option>
-            <option value="C">Grup C</option>
-          </select>
-        </label>
-      </div>
+        <div className="queue-list">
+          {rows.map((row) => (
+            <button
+              className={selected?.id === row.id ? 'queue-item active' : 'queue-item'}
+              key={row.id}
+              type="button"
+              onClick={() => setSelectedId(row.id)}
+            >
+              <div>
+                <strong>{row.number}</strong>
+                <span>
+                  {row.productName} - Grup {row.groupCode} - {row.picName}
+                </span>
+                <span>
+                  {row.itemCount} item - {formatKg(row.totalWeight)}
+                </span>
+              </div>
+              <span className={`status-pill ${row.status}`}>{statusLabels[row.status]}</span>
+            </button>
+          ))}
+          {rows.length === 0 && <div className="empty-state compact-empty">Belum ada data untuk filter ini.</div>}
+        </div>
+      </section>
 
-      <ReportTable rows={rows} />
-    </section>
+      <section className="panel detail-panel">
+        {selected ? (
+          <>
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">Detail charging</span>
+                <h2>{selected.number}</h2>
+              </div>
+              <div className="toolbar">
+                <button type="button" onClick={printSelectedCharging}>
+                  <Printer size={18} />
+                  Print charging
+                </button>
+              </div>
+            </div>
+            <div className="detail-summary">
+              <span>{selected.operatorName}</span>
+              <span>{selectedItems.length} item</span>
+              <strong>{formatKg(selectedTotal)}</strong>
+            </div>
+            <div className="confirm-summary chief-summary">
+              <div>
+                <span>Produk</span>
+                <strong>{selected.productName}</strong>
+              </div>
+              <div>
+                <span>Grup / PIC</span>
+                <strong>
+                  Grup {selected.groupCode} / {selected.picName}
+                </strong>
+              </div>
+              <div>
+                <span>Status</span>
+                <strong>{statusLabels[selected.status]}</strong>
+              </div>
+              <div>
+                <span>Waktu dibuat</span>
+                <strong>{formatDate(selected.createdAt)}</strong>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>No</th>
+                    <th>Operator</th>
+                    <th>Catatan Operator</th>
+                    <th>Final shipping</th>
+                    <th>Catatan koreksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedItems.map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.sequence}</td>
+                      <td>{formatKg(item.operatorWeight)}</td>
+                      <td>{item.note || '-'}</td>
+                      <td>{formatKg(item.finalWeight)}</td>
+                      <td>{item.correctionNote || '-'}</td>
+                    </tr>
+                  ))}
+                  {selectedItems.length === 0 && (
+                    <tr>
+                      <td colSpan={5}>Belum ada item timbang.</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <div className="empty-state">Pilih charging untuk melihat rincian.</div>
+        )}
+      </section>
+    </div>
   )
 }
 
