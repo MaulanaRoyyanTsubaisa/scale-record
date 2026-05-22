@@ -657,6 +657,22 @@ td input {
   grid-template-columns: repeat(2, minmax(180px, 260px));
 }
 
+.chief-filters {
+  grid-template-columns: 1fr;
+}
+
+.report-toolbar {
+  margin-top: 14px;
+}
+
+.compact-empty {
+  min-height: 120px;
+}
+
+.chief-summary {
+  margin-top: 14px;
+}
+
 .master-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
